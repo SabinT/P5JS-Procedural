@@ -4,6 +4,7 @@
 
 import { loadCp437Sheet } from "./lumic/cp437.js";
 import { createBuffer } from "./lumic/asciiCanvas.js";
+import { createAsciiCanvas } from "./lumic/asciiShader.js";
 import { exportFrameSequence } from "./lumic/frameExport.js";
 
 // ═══════════════════════ CONFIG ═══════════════════════
@@ -24,11 +25,11 @@ const PALETTE = {
   artColors: ["#2a2318", "#5a4526", "#a87c34", "#ffb642", "#ffe9b8"],
 };
 
-// ASCII ramps for the art pane, dark -> bright. Cycle with the R key.
-const RAMPS = [" .-o#", " ░▒▓█", " .:-=+*#%@", " ·∙•█"];
+// ASCII ramp presets for the art pane, dark -> bright. Cycle with the R key.
+const RAMPS = ["simple", "blocks", "ascii", "dots"];
 
 const ART = {
-  zoom: 1.0, // shader-space scale
+  zoom: 1.0, // >1 zooms into shader space
   tightness: 0.55, // spiral winding density (bands per radius octave)
   turns: 1, // band-periods advanced per loop — integer keeps the loop seamless
   centerSoften: 0.02, // added to r² so the center doesn't degenerate into noise
@@ -94,11 +95,11 @@ const EXPORT = { prefix: "pcd_" };
 
 // ═══════════════════════ SKETCH ═══════════════════════
 
-const CHAR_W = 9;
 const CHAR_H = 16;
 
 let sheet;
 let buf;
+let artPane; // AsciiShaderCanvas painting LAYOUT.art inside buf
 let lineBufs = {}; // cell scale -> one-row buffer, reused per scaled line
 let glyphLines;
 let glyphs; // name -> array of mask rows (strings)
@@ -111,6 +112,15 @@ window.preload = function () {
 window.setup = function () {
   glyphs = parseGlyphs(glyphLines);
   buf = createBuffer(LAYOUT.cols, LAYOUT.rows, { sheet });
+  const { x1, x2, y1, y2 } = LAYOUT.art;
+  artPane = createAsciiCanvas(x2 - x1 + 1, y2 - y1 + 1, spiralShader, {
+    buffer: buf, // a pane of the poster's buffer, not a buffer of its own
+    originX: x1,
+    originY: y1,
+    ramp: RAMPS[ART.rampIndex],
+    colors: PALETTE.artColors, // one ink per band step, dark -> bright
+    zoom: ART.zoom,
+  });
   for (const line of LAYOUT.bottom) {
     if (line.scale > 1 && !lineBufs[line.scale]) {
       lineBufs[line.scale] = createBuffer(Math.floor(LAYOUT.cols / line.scale), 1, { sheet });
@@ -124,6 +134,8 @@ window.setup = function () {
   cnv.elt.style.width = `${DISPLAY_PX}px`;
   cnv.elt.style.height = `${DISPLAY_PX}px`;
   cnv.elt.style.imageRendering = "pixelated";
+
+  window.renderFrame = renderFrame; // debug/testing hook
 };
 
 window.draw = function () {
@@ -150,7 +162,10 @@ function renderFrame(u) {
 
 window.keyPressed = function () {
   if (key === "s" || key === "S") save("056-pcd-poster.png");
-  if (key === "r" || key === "R") ART.rampIndex = (ART.rampIndex + 1) % RAMPS.length;
+  if (key === "r" || key === "R") {
+    ART.rampIndex = (ART.rampIndex + 1) % RAMPS.length;
+    artPane.setRamp(RAMPS[ART.rampIndex]);
+  }
   // E is the only path that exports; the sketch just animates otherwise.
   if (key === "e" || key === "E") {
     exportFrameSequence({ frames: LOOP.T, fps: LOOP.fps, render: renderFrame, prefix: EXPORT.prefix });
@@ -209,31 +224,15 @@ function drawTitle(u) {
 // fixed config value, and rotation comes from adding `turns * u` inside the
 // fract — an integer number of band-periods per loop, so it loops seamlessly.
 // The fract value itself indexes the ASCII ramp, shading each band dark ->
-// bright across its width ("shadows").
+// bright across its width ("shadows"), and picks the band's ink color.
+// lumic/asciiShader.js does the grid walk; this is just the field.
 
 function drawArtPane(u) {
-  const { x1, x2, y1, y2 } = LAYOUT.art;
-  const ramp = RAMPS[ART.rampIndex];
-  const paneW = (x2 - x1 + 1) * CHAR_W;
-  const paneH = (y2 - y1 + 1) * CHAR_H;
-  buf.bgColor(null);
-  for (let cy = y1; cy <= y2; cy++) {
-    for (let cx = x1; cx <= x2; cx++) {
-      const px = (cx - x1 + 0.5) * CHAR_W;
-      const py = (cy - y1 + 0.5) * CHAR_H;
-      const ux = ((px - paneW * 0.5) / paneH) * ART.zoom;
-      const uy = ((paneH * 0.5 - py) / paneH) * ART.zoom; // GLSL y-up
-      const v = spiralValue(ux, uy, u);
-      const ch = ramp[Math.min(ramp.length - 1, Math.floor(v * ramp.length))];
-      if (ch === " ") continue;
-      buf.color(PALETTE.artColors[Math.min(PALETTE.artColors.length - 1, Math.floor(v * PALETTE.artColors.length))]);
-      buf.set(cx, cy, ch);
-    }
-  }
+  artPane.render(u); // paints straight into buf, at LAYOUT.art
 }
 
 /** Log-spiral band value in [0,1): the shading ramp position within a band. */
-function spiralValue(x, y, u) {
+function spiralShader(x, y, u) {
   const r2 = x * x + y * y + ART.centerSoften;
   const angle = Math.atan2(y, x);
   const s = Math.log(r2) * ART.tightness + angle / TWO_PI + ART.turns * u;
