@@ -1,6 +1,14 @@
+// Canvas size in px. Any aspect ratio works; the gecko is never stretched.
 const W = 900;
 const H = 1200;
+// Output pixels per canvas px. Raises the resolution without changing the picture.
+const PIXEL_DENSITY = 2;
+// Size of the gecko and its bends. 1: the gecko artwork just fits the canvas.
+// Line spacing, line widths and the wave stay in canvas px.
+const GECKO_SCALE = 1;
+
 const SPACING = 12;
+// How far the bends spread sideways, in gecko artwork px (scales with the gecko).
 const HORIZONTAL_FALLOFF = 245;
 const MIN_WIDTH = 2.35;
 const MAX_WIDTH = 5.8;
@@ -19,6 +27,16 @@ const WAVE_FADE = 10;
 // Positive X moves the gecko right, positive Y moves it down.
 const SAMPLE_OFFSET_X = 0;
 const SAMPLE_OFFSET_Y = 0;
+
+// Size of the gecko artwork: the space of AXIS and HORIZONTAL_FALLOFF. The mask
+// image is fitted inside it, centered, at its own aspect ratio.
+const ART_W = 900;
+const ART_H = 1200;
+// Canvas px per artwork px, the same in X and Y. The artwork is centered.
+const SCALE = GECKO_SCALE * Math.min(W/ART_W, H/ART_H);
+// Above and below the artwork, the bend levels off over about this distance
+// (artwork px). Without this, lines would cross on tall canvases.
+const BEND_EASE = 50;
 
 const LIME = [164, 223, 32];
 const GREEN = [25, 91, 10];
@@ -41,7 +59,7 @@ window.preload = function ()
 window.setup = function ()
 {
   createCanvas(W, H);
-  pixelDensity(2);
+  pixelDensity(PIXEL_DENSITY);
   noLoop();
 }
 
@@ -50,6 +68,15 @@ window.draw = function ()
   renderField(drawingContext, _mask.canvas || _mask.elt);
 }
 
+// Limits how far a coordinate goes outside [0, ART_H], with a smooth start.
+function easeOutside(y)
+{
+  const over = y < 0 ? y : Math.max(0, y - ART_H);
+  const eased = Math.sign(over) * BEND_EASE * (1 - Math.exp(-Math.abs(over) / BEND_EASE));
+  return y - over + eased;
+}
+
+// X of the gecko's medial axis at height y, both in artwork px.
 function spine(y)
 {
   const t = (y - 84) / 1032;
@@ -90,14 +117,15 @@ function horizontalInfluence(baseX)
 {
   // Curvature is controlled only by horizontal distance from the center.
   // No vertical falloff is applied.
-  const dx = Math.abs(baseX - W/2);
+  const dx = Math.abs(baseX - W/2) / SCALE;
   return Math.exp(-0.5 * (dx / HORIZONTAL_FALLOFF) ** 2);
 }
 
 function position(offset, y)
 {
   const baseX = W/2 + offset;
-  const bend = spine(y) - W/2;
+  const artY = easeOutside(ART_H/2 + (y - H/2)/SCALE);
+  const bend = SCALE * (spine(artY) - ART_W/2);
   const influence = horizontalInfluence(baseX);
   return baseX + bend * influence;
 }
@@ -161,14 +189,21 @@ function renderField(ctx, image)
   const maskCtx = buffer.getContext('2d', {willReadFrequently: true});
   maskCtx.fillStyle = 'white';
   maskCtx.fillRect(0, 0, W, H);
-  maskCtx.filter = 'blur(1.4px)';
-  maskCtx.drawImage(image, 0, 0, W, H);
+  maskCtx.filter = `blur(${1.4*SCALE}px)`;
+  const fit = SCALE * Math.min(ART_W/image.width, ART_H/image.height);
+  const maskW = fit*image.width;
+  const maskH = fit*image.height;
+  maskCtx.drawImage(
+    image,
+    (W-maskW)/2 + SAMPLE_OFFSET_X,
+    (H-maskH)/2 + SAMPLE_OFFSET_Y,
+    maskW,
+    maskH
+  );
   const pixels = maskCtx.getImageData(0, 0, W, H).data;
 
   function sample(x, y)
   {
-    x -= SAMPLE_OFFSET_X;
-    y -= SAMPLE_OFFSET_Y;
     if (x < 0 || x >= W-1 || y < 0 || y >= H-1)
     {
       return 0;
@@ -184,13 +219,11 @@ function renderField(ctx, image)
   ctx.fillStyle = 'white';
   ctx.fillRect(0, 0, W, H);
   const rows = Math.ceil(H/STEP);
-  for (let i = -Math.ceil(W/SPACING); i <= Math.ceil(W/SPACING); i++)
+  // Include lines outside the canvas that can bend into view.
+  const count = Math.ceil((W/2 + 320*SCALE)/SPACING);
+  for (let i = -count; i <= count; i++)
   {
     const offset = i*SPACING;
-    if (Math.abs(offset) > W/2+160)
-    {
-      continue;
-    }
     const samples = [];
     const gradient = ctx.createLinearGradient(0, 0, 0, H);
     for (let j = 0; j <= rows; j++)
